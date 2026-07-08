@@ -1,0 +1,186 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0a0b0f;
+  --bg-grad-1: #12101c;
+  --bg-grad-2: #0a0b0f;
+  --surface: rgba(255, 255, 255, 0.028);
+  --surface-solid: #14161d;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text: #eceef4;
+  --text-dim: #a4a8b8;
+  --text-faint: #6b7080;
+  --iris: #8b7bf0;
+  --rose: #f472b6;
+  --gold: #f5b968;
+  --mint: #5ee6b8;
+  --sky: #5eb8f0;
+  --aura: linear-gradient(135deg, #8b7bf0 0%, #d47bf0 45%, #f5b968 100%);
+}
+
+* {
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+/* Ambient aura backdrop — subtle, editorial, not "AI generic". */
+.app-bg::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(60rem 60rem at 80% -10%, rgba(139, 123, 240, 0.16), transparent 60%),
+    radial-gradient(50rem 50rem at 0% 20%, rgba(244, 114, 182, 0.1), transparent 55%),
+    radial-gradient(45rem 45rem at 50% 120%, rgba(94, 184, 240, 0.1), transparent 55%),
+    var(--bg);
+}
+
+.font-display {
+  font-family: "Sora", "Inter", sans-serif;
+  letter-spacing: -0.02em;
+}
+
+/* ---------- Reusable surfaces ---------- */
+.glass {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(16px);
+  border-radius: 1.25rem;
+}
+
+.glass-strong {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.02));
+  border: 1px solid var(--border);
+  border-radius: 1.25rem;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.7);
+}
+
+.hairline {
+  border: 1px solid var(--border);
+}
+
+.aura-text {
+  background: var(--aura);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.aura-bg {
+  background: var(--aura);
+}
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.65rem 1.25rem;
+  border-radius: 0.75rem;
+  font-weight: 600;
+  font-size: 0.925rem;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.btn-primary {
+  background: var(--aura);
+  color: #14101f;
+  box-shadow: 0 8px 24px -10px rgba(139, 123, 240, 0.7);
+}
+.btn-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 30px -10px rgba(139, 123, 240, 0.85);
+}
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--border);
+  color: var(--text);
+}
+.btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-strong);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* ---------- Inputs ---------- */
+.input {
+  width: 100%;
+  padding: 0.7rem 0.9rem;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 0.7rem;
+  color: var(--text);
+  font-size: 0.925rem;
+  transition: border-color 0.16s, box-shadow 0.16s;
+  outline: none;
+}
+.input:focus {
+  border-color: rgba(139, 123, 240, 0.7);
+  box-shadow: 0 0 0 3px rgba(139, 123, 240, 0.16);
+}
+.input::placeholder {
+  color: var(--text-faint);
+}
+.label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 0.4rem;
+  display: block;
+  letter-spacing: 0.01em;
+}
+
+/* ---------- Scrollbar ---------- */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.18);
+  background-clip: padding-box;
+}
+
+/* ---------- Emotion accent chips ---------- */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.03);
+  text-transform: capitalize;
+}

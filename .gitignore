@@ -1,0 +1,20 @@
+# Python
+backend/venv/
+__pycache__/
+*.pyc
+backend/.env
+backend/data/*.db
+backend/data/faces/*.jpg
+backend/data/*.onnx
+
+# InsightFace model cache
+.insightface/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Editor / OS
+.DS_Store
+.vscode/
+.idea/
