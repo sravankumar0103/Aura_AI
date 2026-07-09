@@ -263,3 +263,147 @@ export async function leaderboard() {
     }))
     .sort((a, b) => b.total_hours - a.total_hours);
 }
+
+// ------------------------------------------------------------------ //
+// People management
+// ------------------------------------------------------------------ //
+export interface PersonRow extends User {
+  faceCount: number;
+  thumb?: string;
+}
+
+export async function listPeople(): Promise<PersonRow[]> {
+  const [users, faces] = await Promise.all([store.listUsers(), store.listFaces()]);
+  const byUser = new Map<string, FaceRecord[]>();
+  for (const f of faces) {
+    const arr = byUser.get(f.userId) ?? [];
+    arr.push(f);
+    byUser.set(f.userId, arr);
+  }
+  return users
+    .map((u) => ({
+      ...u,
+      faceCount: byUser.get(u.id)?.length ?? 0,
+      thumb: byUser.get(u.id)?.[0]?.imageDataUrl,
+    }))
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+}
+
+export async function updateUser(user: User): Promise<void> {
+  await store.addUser(user); // put = upsert
+}
+
+export async function removeUser(id: string): Promise<void> {
+  await store.deleteUser(id);
+}
+
+// ------------------------------------------------------------------ //
+// History (date range) + export
+// ------------------------------------------------------------------ //
+export interface HistoryRow {
+  day: string;
+  user_id: string;
+  name: string;
+  employee_id: string;
+  department: string;
+  check_in: string;
+  check_out: string | null;
+  hours: number;
+  status: string;
+  check_in_emotion: string | null;
+  check_out_emotion: string | null;
+}
+
+export async function attendanceInRange(from: string, to: string): Promise<HistoryRow[]> {
+  const [rows, users] = await Promise.all([store.listAttendance(), store.listUsers()]);
+  const byId = new Map(users.map((u) => [u.id, u] as const));
+  return rows
+    .filter((r) => r.day >= from && r.day <= to)
+    .map((r) => {
+      const u = byId.get(r.userId);
+      return {
+        day: r.day,
+        user_id: r.userId,
+        name: u?.name ?? "Unknown",
+        employee_id: u?.employeeId ?? "",
+        department: u?.department ?? "",
+        check_in: r.checkIn,
+        check_out: r.checkOut ?? null,
+        hours: Math.round((r.workedSeconds / 3600) * 100) / 100,
+        status: r.checkOut ? r.status : "active",
+        check_in_emotion: r.checkInEmotion ?? null,
+        check_out_emotion: r.checkOutEmotion ?? null,
+      };
+    })
+    .sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.check_in < b.check_in ? 1 : -1));
+}
+
+// ------------------------------------------------------------------ //
+// Analytics: trends, emotion distribution, wellbeing/mood
+// ------------------------------------------------------------------ //
+function lastNDays(n: number): string[] {
+  const out: string[] = [];
+  const d = new Date();
+  for (let i = n - 1; i >= 0; i--) {
+    const x = new Date(d);
+    x.setDate(d.getDate() - i);
+    out.push(dayStr(x));
+  }
+  return out;
+}
+
+export async function attendanceTrend(days = 14) {
+  const rows = await store.listAttendance();
+  const byDay = new Map<string, { present: number; secs: number; completed: number }>();
+  for (const r of rows) {
+    const cur = byDay.get(r.day) ?? { present: 0, secs: 0, completed: 0 };
+    cur.present += 1;
+    if (r.checkOut) {
+      cur.secs += r.workedSeconds;
+      cur.completed += 1;
+    }
+    byDay.set(r.day, cur);
+  }
+  return lastNDays(days).map((day) => {
+    const v = byDay.get(day);
+    return {
+      day,
+      present: v?.present ?? 0,
+      avgHours: v && v.completed ? Math.round((v.secs / 3600 / v.completed) * 10) / 10 : 0,
+    };
+  });
+}
+
+const MOOD_SCORE: Record<string, number> = {
+  happy: 1, surprise: 0.5, neutral: 0, contempt: -0.3,
+  disgust: -0.7, fear: -0.7, sad: -1, angry: -1,
+};
+
+export async function emotionDistribution() {
+  const rows = await store.listAttendance();
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const e = r.checkInEmotion ?? "neutral";
+    counts.set(e, (counts.get(e) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([emotion, count]) => ({ emotion, count }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export async function moodTrend(days = 14) {
+  const rows = await store.listAttendance();
+  const byDay = new Map<string, { sum: number; n: number }>();
+  for (const r of rows) {
+    if (!r.checkInEmotion) continue;
+    const s = MOOD_SCORE[r.checkInEmotion] ?? 0;
+    const cur = byDay.get(r.day) ?? { sum: 0, n: 0 };
+    cur.sum += s;
+    cur.n += 1;
+    byDay.set(r.day, cur);
+  }
+  return lastNDays(days).map((day) => {
+    const v = byDay.get(day);
+    return { day, score: v && v.n ? Math.round((v.sum / v.n) * 100) / 100 : 0, count: v?.n ?? 0 };
+  });
+}

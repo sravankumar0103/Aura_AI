@@ -7,9 +7,12 @@ import {
   attendanceForDay,
   dashboardStats,
   knownFriendGroups,
-  leaderboard,
   recentActivity,
 } from "../data/service";
+import People from "./admin/People";
+import History from "./admin/History";
+import Analytics from "./admin/Analytics";
+import SettingsTab from "./admin/Settings";
 
 const AUTH_KEY = "aura_admin_ok";
 
@@ -47,33 +50,30 @@ function Login({ onOk }: { onOk: () => void }) {
   );
 }
 
-const TABS = ["Attendance", "Participation", "Friend groups", "Activity"] as const;
+const TABS = ["Today", "History", "Analytics", "People", "Groups", "Activity", "Settings"] as const;
 
 function AdminPanel({ onLogout }: { onLogout: () => void }) {
   const [stats, setStats] = useState<any>(null);
   const [rows, setRows] = useState<any[]>([]);
-  const [board, setBoard] = useState<any[]>([]);
   const [groups, setGroups] = useState<any[]>([]);
   const [activity, setActivity] = useState<any[]>([]);
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Attendance");
+  const [tab, setTab] = useState<(typeof TABS)[number]>("Today");
+  const orgName = getSettings().orgName;
 
   const load = () => {
     dashboardStats().then(setStats);
     attendanceForDay().then(setRows);
-    leaderboard().then(setBoard);
     knownFriendGroups().then(setGroups);
     recentActivity(50).then(setActivity);
   };
   useEffect(() => { load(); const iv = setInterval(load, 5000); return () => clearInterval(iv); }, []);
-
-  const maxHours = Math.max(1, ...board.map((b) => b.total_hours));
 
   return (
     <div className="animate-fade-up space-y-7">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="font-display text-2xl md:text-3xl font-700">Admin console</h1>
-          <p className="text-[var(--text-dim)] text-sm mt-1">Live workforce & wellbeing analytics.</p>
+          <p className="text-[var(--text-dim)] text-sm mt-1">{orgName} · live workforce & wellbeing analytics.</p>
         </div>
         <div className="flex gap-2">
           <button
@@ -100,10 +100,10 @@ function AdminPanel({ onLogout }: { onLogout: () => void }) {
         <StatCard label="Left early" value={stats?.early_leave_today ?? "—"} accent="#FB7185" />
       </section>
 
-      <div className="flex gap-1 p-1 glass rounded-xl w-fit text-sm font-600">
+      <div className="flex gap-1 p-1 glass rounded-xl w-fit max-w-full overflow-x-auto text-sm font-600">
         {TABS.map((t) => (
           <button key={t} onClick={() => setTab(t)}
-            className={`px-4 py-2 rounded-lg transition-all ${tab === t ? "text-[#14101f]" : "text-[var(--text-dim)] hover:text-white"}`}
+            className={`px-4 py-2 rounded-lg transition-all whitespace-nowrap ${tab === t ? "text-[#14101f]" : "text-[var(--text-dim)] hover:text-white"}`}
             style={tab === t ? { background: "var(--aura)" } : {}}>
             {t}
           </button>
@@ -111,10 +111,13 @@ function AdminPanel({ onLogout }: { onLogout: () => void }) {
       </div>
 
       <section className="glass-strong p-5">
-        {tab === "Attendance" && <AttendanceTable rows={rows} />}
-        {tab === "Participation" && <Leaderboard board={board} max={maxHours} />}
-        {tab === "Friend groups" && <FriendGroups groups={groups} />}
+        {tab === "Today" && <AttendanceTable rows={rows} />}
+        {tab === "History" && <History />}
+        {tab === "Analytics" && <Analytics />}
+        {tab === "People" && <People />}
+        {tab === "Groups" && <FriendGroups groups={groups} />}
         {tab === "Activity" && <Activity activity={activity} />}
+        {tab === "Settings" && <SettingsTab />}
       </section>
     </div>
   );
@@ -152,25 +155,6 @@ function AttendanceTable({ rows }: { rows: any[] }) {
   );
 }
 
-function Leaderboard({ board, max }: { board: any[]; max: number }) {
-  if (!board.length) return <Empty text="No participation data yet." />;
-  return (
-    <div className="space-y-3">
-      {board.map((b, i) => (
-        <div key={b.user_id} className="flex items-center gap-3">
-          <span className="w-5 text-xs text-[var(--text-faint)]">{i + 1}</span>
-          <div className="w-40 truncate font-600 text-sm">{b.name}<div className="text-xs text-[var(--text-faint)] font-400">{b.days_present} days</div></div>
-          <div className="flex-1 h-7 rounded-lg bg-white/[0.03] overflow-hidden">
-            <div className="h-full rounded-lg flex items-center justify-end pr-2 text-xs font-700 text-[#14101f]"
-              style={{ width: `${Math.max(8, (b.total_hours / max) * 100)}%`, background: "var(--aura)" }}>
-              {b.total_hours}h
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 function FriendGroups({ groups }: { groups: any[] }) {
   if (!groups.length) return <Empty text="No friend groups detected yet. They form when the same people arrive together on several days." />;
