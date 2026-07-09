@@ -15,6 +15,16 @@ export function emotionMeta(e?: string): EmotionMeta {
   return MAP[(e ?? "neutral").toLowerCase()] ?? MAP.neutral;
 }
 
+const POSITIVE = new Set(["happy", "surprise"]);
+const NEGATIVE = new Set(["sad", "angry", "fear", "disgust"]);
+
+export function sentiment(emotion?: string): "positive" | "negative" | "neutral" {
+  const e = (emotion ?? "neutral").toLowerCase();
+  if (POSITIVE.has(e)) return "positive";
+  if (NEGATIVE.has(e)) return "negative";
+  return "neutral";
+}
+
 export function statusMeta(status: string): { label: string; color: string } {
   switch (status) {
     case "overtime":

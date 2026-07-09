@@ -1,31 +1,48 @@
-import { useEffect, useRef, useState, useCallback } from "react";
-import { emotionMeta } from "../lib/emotion";
-import { speak } from "../lib/tts";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuraMark } from "../components/AuraLogo";
+import { emotionMeta } from "../lib/emotion";
+import { faceEngine } from "../lib/faceEngine";
+import { getSettings } from "../lib/settings";
+import { speak } from "../lib/tts";
+import { store } from "../data";
+import {
+  greetCheckIn,
+  greetCheckOut,
+  greetGroup,
+  isFriendGroup,
+  logGreeting,
+  recordEvent,
+  recordSighting,
+} from "../data/service";
+import type { User } from "../data/types";
 
-const PROC_W = 480; // width we downscale frames to before sending
-const FRAME_MS = 700; // ~1.4 fps — smooth enough, easy on CPU
-
-type Face = {
+type RenderFace = {
   box: [number, number, number, number];
   name: string;
   known: boolean;
   emotion: string;
   score: number;
+  spoof: boolean;
 };
 type Greeting = { text: string; name: string; emotion: string; kind: string };
 
+const PROCESS_INTERVAL = 2000; // ms between attendance/greeting checks per person
+const MIN_DETECT_GAP = 250; // ms floor between detections
+
 export default function Kiosk() {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const captureRef = useRef<HTMLCanvasElement>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const procDims = useRef({ w: PROC_W, h: PROC_W * 0.75 });
+  const runningRef = useRef(false);
+  const enrolledRef = useRef<{ userId: string; embedding: number[] }[]>([]);
+  const usersRef = useRef<Map<string, User>>(new Map());
+  const lastProcessed = useRef<Map<string, number>>(new Map());
+  const lastGreet = useRef<Map<string, number>>(new Map());
   const modeRef = useRef<"in" | "out">("in");
+  const spokenRef = useRef<string>("");
 
   const [mode, setMode] = useState<"in" | "out">("in");
-  const [running, setRunning] = useState(false);
-  const [connected, setConnected] = useState(false);
-  const [faces, setFaces] = useState<Face[]>([]);
+  const [phase, setPhase] = useState<"idle" | "loading" | "running">("idle");
+  const [loadingMsg, setLoadingMsg] = useState("Warming up Aura…");
+  const [faces, setFaces] = useState<RenderFace[]>([]);
   const [size, setSize] = useState({ w: 960, h: 540 });
   const [greeting, setGreeting] = useState<Greeting | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,13 +50,23 @@ export default function Kiosk() {
   const setModeSafe = (m: "in" | "out") => {
     modeRef.current = m;
     setMode(m);
-    wsRef.current?.send(JSON.stringify({ type: "mode", mode: m }));
   };
 
-  // --- start camera + socket ---
+  const loadEnrolled = useCallback(async () => {
+    const [faces, users] = await Promise.all([store.listFaces(), store.listUsers()]);
+    enrolledRef.current = faces.map((f) => ({ userId: f.userId, embedding: f.embedding }));
+    usersRef.current = new Map(users.map((u) => [u.id, u] as const));
+  }, []);
+
   const start = useCallback(async () => {
     setError(null);
+    setPhase("loading");
     try {
+      setLoadingMsg("Loading AI models…");
+      await faceEngine.init();
+      setLoadingMsg("Loading enrolled faces…");
+      await loadEnrolled();
+      setLoadingMsg("Starting camera…");
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 1280, height: 720, facingMode: "user" },
         audio: false,
@@ -47,66 +74,109 @@ export default function Kiosk() {
       const video = videoRef.current!;
       video.srcObject = stream;
       await video.play();
-      procDims.current = {
-        w: PROC_W,
-        h: Math.round((PROC_W * video.videoHeight) / video.videoWidth),
-      };
-      setRunning(true);
-      openSocket();
+      setPhase("running");
+      runningRef.current = true;
+      loop();
     } catch (e: any) {
-      setError("Camera access is required. Please allow it and try again.");
+      setError(e?.message?.includes("Permission") || e?.name === "NotAllowedError"
+        ? "Camera access is required. Please allow it and try again."
+        : "Could not start the camera or models. Check your connection and try again.");
+      setPhase("idle");
     }
-  }, []);
+  }, [loadEnrolled]);
 
-  const openSocket = () => {
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/ws/kiosk`);
-    ws.onopen = () => {
-      setConnected(true);
-      ws.send(JSON.stringify({ type: "mode", mode: modeRef.current }));
-    };
-    ws.onclose = () => setConnected(false);
-    ws.onmessage = (ev) => handleResult(JSON.parse(ev.data));
-    wsRef.current = ws;
+  const loop = async () => {
+    const video = videoRef.current;
+    if (!runningRef.current || !video) return;
+    const t0 = performance.now();
+    try {
+      const detected = await faceEngine.detect(video);
+      const settings = getSettings();
+      const now = Date.now();
+      const rendered: RenderFace[] = [];
+      const checkins: { user: User; emotion: string }[] = [];
+
+      for (const f of detected) {
+        const spoof = settings.requireLiveness && !f.live;
+        const m = spoof
+          ? null
+          : faceEngine.match(f.embedding, enrolledRef.current, settings.matchThreshold);
+        const user = m ? usersRef.current.get(m.userId) : undefined;
+        rendered.push({
+          box: f.box,
+          name: user?.name ?? (spoof ? "Spoof?" : "Unknown"),
+          known: !!user,
+          emotion: f.emotion,
+          score: m?.score ?? 0,
+          spoof,
+        });
+
+        if (!user) continue;
+        const lastP = lastProcessed.current.get(user.id) ?? 0;
+        if (now - lastP < PROCESS_INTERVAL) continue;
+        lastProcessed.current.set(user.id, now);
+
+        const ev = await recordEvent(user.id, f.emotion, modeRef.current);
+        if (ev.type === "check_in") {
+          checkins.push({ user, emotion: f.emotion });
+        } else if (ev.type === "check_out" && canGreet(user.id, now)) {
+          const text = greetCheckOut(user.name, ev.workedHours, ev.status);
+          announce({ text, name: user.name, emotion: f.emotion, kind: "check_out" });
+          await logGreeting("check_out", text, user.id, f.emotion);
+        } else if (ev.type === "not_checked_in" && canGreet(user.id, now)) {
+          announce({
+            text: `Hi ${user.name}, I don't see a check-in from you today. Did you forget this morning?`,
+            name: user.name, emotion: f.emotion, kind: "not_checked_in",
+          });
+        }
+      }
+
+      await handleCheckins(checkins, now);
+      setFaces(rendered);
+    } catch {
+      /* transient frame error — keep going */
+    }
+    const elapsed = performance.now() - t0;
+    const wait = Math.max(0, MIN_DETECT_GAP - elapsed);
+    if (runningRef.current) setTimeout(() => requestAnimationFrame(loop), wait);
   };
 
-  const lastSpoken = useRef<string>("");
-  const handleResult = (data: any) => {
-    if (data.faces) setFaces(data.faces);
-    const g = data.group;
-    if (g?.greeting) announce({ text: g.greeting, name: g.members?.join(", "), emotion: g.emotions?.[0] ?? "neutral", kind: "group" });
-    for (const ev of data.events ?? []) {
-      if (ev.greeting) announce({ text: ev.greeting, name: ev.name, emotion: ev.emotion, kind: ev.type });
+  const canGreet = (userId: string, now: number) => {
+    const cd = getSettings().greetCooldownSeconds * 1000;
+    if (now - (lastGreet.current.get(userId) ?? 0) >= cd) {
+      lastGreet.current.set(userId, now);
+      return true;
+    }
+    return false;
+  };
+
+  const handleCheckins = async (checkins: { user: User; emotion: string }[], now: number) => {
+    const fresh = checkins.filter((c) => canGreet(c.user.id, now));
+    if (!fresh.length) return;
+    if (fresh.length >= 2) {
+      const ids = fresh.map((c) => c.user.id);
+      await recordSighting(ids);
+      const friends = await isFriendGroup(ids);
+      const text = greetGroup(fresh.map((c) => ({ name: c.user.name, emotion: c.emotion })), friends);
+      announce({ text, name: fresh.map((c) => c.user.name).join(", "), emotion: fresh[0].emotion, kind: "group" });
+      await logGreeting("group", text);
+    } else {
+      const { user, emotion } = fresh[0];
+      const text = greetCheckIn(user.name, emotion);
+      announce({ text, name: user.name, emotion, kind: "check_in" });
+      await logGreeting("check_in", text, user.id, emotion);
     }
   };
 
   const announce = (g: Greeting) => {
-    if (g.text === lastSpoken.current) return;
-    lastSpoken.current = g.text;
+    if (g.text === spokenRef.current) return;
+    spokenRef.current = g.text;
     setGreeting(g);
     speak(g.text);
     setTimeout(() => setGreeting((cur) => (cur?.text === g.text ? null : cur)), 8000);
   };
 
-  // --- frame sender ---
-  useEffect(() => {
-    if (!running) return;
-    const id = setInterval(() => {
-      const ws = wsRef.current;
-      const video = videoRef.current;
-      const canvas = captureRef.current;
-      if (!ws || ws.readyState !== 1 || !video || !canvas || video.readyState < 2) return;
-      const { w, h } = procDims.current;
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d")!;
-      ctx.drawImage(video, 0, 0, w, h);
-      ws.send(JSON.stringify({ type: "frame", mode: modeRef.current, image: canvas.toDataURL("image/jpeg", 0.7) }));
-    }, FRAME_MS);
-    return () => clearInterval(id);
-  }, [running]);
-
-  // --- track displayed video size for overlay mapping ---
+  // Track displayed video size for overlay mapping.
   useEffect(() => {
     const update = () => {
       const v = videoRef.current;
@@ -119,88 +189,78 @@ export default function Kiosk() {
       window.removeEventListener("resize", update);
       clearInterval(iv);
     };
-  }, [running]);
+  }, [phase]);
 
-  useEffect(() => {
-    return () => {
-      wsRef.current?.close();
-      const s = videoRef.current?.srcObject as MediaStream | undefined;
-      s?.getTracks().forEach((t) => t.stop());
-    };
+  useEffect(() => () => {
+    runningRef.current = false;
+    const s = videoRef.current?.srcObject as MediaStream | undefined;
+    s?.getTracks().forEach((t) => t.stop());
   }, []);
 
-  const scaleX = size.w / procDims.current.w;
-  const scaleY = size.h / procDims.current.h;
+  const v = videoRef.current;
+  const scaleX = v && v.videoWidth ? size.w / v.videoWidth : 1;
+  const scaleY = v && v.videoHeight ? size.h / v.videoHeight : 1;
 
   return (
     <div className="animate-fade-up">
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
         <div>
-          <h1 className="font-display text-2xl md:text-3xl font-700">Attendance Kiosk</h1>
+          <h1 className="font-display text-2xl md:text-3xl font-700">Attendance</h1>
           <p className="text-[var(--text-dim)] text-sm mt-1">
-            Step in front of the camera — Aura will greet you and mark your attendance.
+            Step in front of the camera — Aura recognizes you, reads the room, and marks your attendance.
           </p>
         </div>
-        {running && <ModeToggle mode={mode} onChange={setModeSafe} />}
+        {phase === "running" && <ModeToggle mode={mode} onChange={setModeSafe} />}
       </div>
 
       <div className="relative rounded-2xl overflow-hidden glass-strong" style={{ aspectRatio: "16 / 9" }}>
-        <video
-          ref={videoRef}
-          className="absolute inset-0 w-full h-full object-cover"
-          style={{ transform: "scaleX(-1)" }}
-          playsInline
-          muted
-        />
-        <canvas ref={captureRef} className="hidden" />
+        <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover"
+          style={{ transform: "scaleX(-1)" }} playsInline muted />
 
-        {/* Face overlays */}
         {faces.map((f, i) => {
-          const [x1, y1, x2, y2] = f.box;
-          const w = (x2 - x1) * scaleX;
-          const h = (y2 - y1) * scaleY;
-          const top = y1 * scaleY;
-          const left = size.w - x2 * scaleX; // mirrored
+          const [x, y, w, h] = f.box;
           const meta = emotionMeta(f.emotion);
-          const color = f.known ? meta.color : "#6b7080";
+          const color = f.spoof ? "#FB7185" : f.known ? meta.color : "#6b7080";
           return (
-            <div key={i} className="absolute pointer-events-none transition-all duration-200"
-              style={{ left, top, width: w, height: h }}>
+            <div key={i} className="absolute pointer-events-none transition-all duration-150"
+              style={{ left: size.w - (x + w) * scaleX, top: y * scaleY, width: w * scaleX, height: h * scaleY }}>
               <div className="w-full h-full rounded-xl"
-                style={{ border: `2px solid ${color}`, boxShadow: `0 0 0 1px rgba(0,0,0,0.3), 0 0 24px ${meta.glow}` }} />
+                style={{ border: `2px solid ${color}`, boxShadow: `0 0 24px ${f.spoof ? "rgba(251,113,133,0.5)" : meta.glow}` }} />
               <div className="absolute -top-8 left-0 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-600 whitespace-nowrap"
                 style={{ background: "rgba(10,11,15,0.85)", border: `1px solid ${color}`, color: "#fff" }}>
-                <span>{f.known ? f.name : "Unknown"}</span>
-                {f.known && <span style={{ color }}>{meta.emoji} {f.emotion}</span>}
+                <span>{f.name}</span>
+                {f.known && !f.spoof && <span style={{ color }}>{meta.emoji} {f.emotion}</span>}
+                {f.spoof && <span style={{ color }}>photo blocked</span>}
               </div>
             </div>
           );
         })}
 
-        {/* Idle / start state */}
-        {!running && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-[rgba(10,11,15,0.7)]">
+        {phase !== "running" && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 bg-[rgba(10,11,15,0.72)]">
             <AuraMark size={72} spin />
-            <div className="text-center">
-              <div className="font-display text-xl font-600">Ready when you are</div>
-              <div className="text-[var(--text-dim)] text-sm mt-1 max-w-sm">
-                {error ?? "Aura needs your camera to recognize faces and read the room."}
+            <div className="text-center max-w-sm">
+              <div className="font-display text-xl font-600">
+                {phase === "loading" ? loadingMsg : "Ready when you are"}
+              </div>
+              <div className="text-[var(--text-dim)] text-sm mt-1">
+                {phase === "loading"
+                  ? "First load fetches the AI models (a few seconds)."
+                  : error ?? "Everything runs on this device — private and fast."}
               </div>
             </div>
-            <button className="btn btn-primary" onClick={start}>Start camera</button>
+            {phase === "idle" && <button className="btn btn-primary" onClick={start}>Start camera</button>}
           </div>
         )}
 
-        {/* Connection pill */}
-        {running && (
+        {phase === "running" && (
           <div className="absolute top-3 left-3 flex items-center gap-2 px-2.5 py-1.5 rounded-full text-xs font-600"
             style={{ background: "rgba(10,11,15,0.7)", border: "1px solid var(--border)" }}>
-            <span className={`w-2 h-2 rounded-full ${connected ? "bg-[var(--mint)] animate-pulse-soft" : "bg-[var(--coral)]"}`} />
-            {connected ? "Live" : "Connecting…"}
+            <span className="w-2 h-2 rounded-full bg-[var(--mint)] animate-pulse-soft" />
+            On device
           </div>
         )}
 
-        {/* Greeting banner */}
         {greeting && (
           <div className="absolute bottom-0 inset-x-0 p-5 md:p-7 animate-fade-up"
             style={{ background: "linear-gradient(to top, rgba(10,11,15,0.95), rgba(10,11,15,0.6) 60%, transparent)" }}>
@@ -211,16 +271,14 @@ export default function Kiosk() {
                   Aura · {greeting.kind === "group" ? "greeting everyone" : greeting.name}
                 </span>
               </div>
-              <p className="font-display text-xl md:text-3xl font-600 leading-snug">
-                {greeting.text}
-              </p>
+              <p className="font-display text-xl md:text-3xl font-600 leading-snug">{greeting.text}</p>
             </div>
           </div>
         )}
       </div>
 
       <p className="text-center text-xs text-[var(--text-faint)] mt-4">
-        Tip: toggle <span className="text-[var(--text-dim)]">Leaving</span> when checking out so Aura logs your hours.
+        Toggle <span className="text-[var(--text-dim)]">Leaving</span> when checking out so Aura logs your hours.
       </p>
     </div>
   );
@@ -230,14 +288,9 @@ function ModeToggle({ mode, onChange }: { mode: "in" | "out"; onChange: (m: "in"
   return (
     <div className="flex p-1 rounded-xl glass text-sm font-600">
       {(["in", "out"] as const).map((m) => (
-        <button
-          key={m}
-          onClick={() => onChange(m)}
-          className={`px-4 py-2 rounded-lg transition-all ${
-            mode === m ? "text-[#14101f]" : "text-[var(--text-dim)] hover:text-white"
-          }`}
-          style={mode === m ? { background: "var(--aura)" } : {}}
-        >
+        <button key={m} onClick={() => onChange(m)}
+          className={`px-4 py-2 rounded-lg transition-all ${mode === m ? "text-[#14101f]" : "text-[var(--text-dim)] hover:text-white"}`}
+          style={mode === m ? { background: "var(--aura)" } : {}}>
           {m === "in" ? "Arriving" : "Leaving"}
         </button>
       ))}

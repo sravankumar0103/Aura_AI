@@ -1,30 +1,35 @@
 import { useEffect, useState } from "react";
-import { api, getToken, setToken, clearToken } from "../lib/api";
 import { StatCard } from "../components/StatCard";
 import { emotionMeta, statusMeta } from "../lib/emotion";
+import { getSettings } from "../lib/settings";
+import { store } from "../data";
+import {
+  attendanceForDay,
+  dashboardStats,
+  knownFriendGroups,
+  leaderboard,
+  recentActivity,
+} from "../data/service";
+
+const AUTH_KEY = "aura_admin_ok";
 
 export default function Admin() {
-  const [authed, setAuthed] = useState(!!getToken());
-  return authed ? <AdminPanel onLogout={() => { clearToken(); setAuthed(false); }} /> : <Login onOk={() => setAuthed(true)} />;
+  const [authed, setAuthed] = useState(localStorage.getItem(AUTH_KEY) === "1");
+  return authed ? (
+    <AdminPanel onLogout={() => { localStorage.removeItem(AUTH_KEY); setAuthed(false); }} />
+  ) : (
+    <Login onOk={() => { localStorage.setItem(AUTH_KEY, "1"); setAuthed(true); }} />
+  );
 }
 
 function Login({ onOk }: { onOk: () => void }) {
   const [pw, setPw] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const submit = async (e: React.FormEvent) => {
+  const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true); setErr(null);
-    try {
-      const { token } = await api.adminLogin(pw);
-      setToken(token);
-      onOk();
-    } catch (e: any) {
-      setErr(e.message);
-    } finally { setBusy(false); }
+    if (pw === getSettings().adminPassword) onOk();
+    else setErr("Incorrect admin password.");
   };
-
   return (
     <div className="animate-fade-up max-w-sm mx-auto mt-16">
       <div className="glass-strong p-7 text-center">
@@ -33,10 +38,10 @@ function Login({ onOk }: { onOk: () => void }) {
         <p className="text-sm text-[var(--text-dim)] mt-1 mb-5">Enter the admin password to view analytics.</p>
         <form onSubmit={submit} className="space-y-3">
           <input className="input text-center" type="password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus />
-          <button className="btn btn-primary w-full" disabled={busy}>{busy ? "Checking…" : "Unlock"}</button>
+          <button className="btn btn-primary w-full">Unlock</button>
           {err && <div className="text-sm text-[var(--coral)]">{err}</div>}
         </form>
-        <p className="text-xs text-[var(--text-faint)] mt-4">Default: <code className="text-[var(--text-dim)]">aura-admin</code></p>
+        <p className="text-xs text-[var(--text-faint)] mt-4">Default: <code className="text-[var(--text-dim)]">aura-admin</code> (change it in Settings)</p>
       </div>
     </div>
   );
@@ -51,18 +56,15 @@ function AdminPanel({ onLogout }: { onLogout: () => void }) {
   const [groups, setGroups] = useState<any[]>([]);
   const [activity, setActivity] = useState<any[]>([]);
   const [tab, setTab] = useState<(typeof TABS)[number]>("Attendance");
-  const [err, setErr] = useState<string | null>(null);
 
   const load = () => {
-    const guard = (p: Promise<any>, set: (v: any) => void) =>
-      p.then(set).catch((e) => { if (String(e.message).includes("auth")) onLogout(); else setErr(e.message); });
-    guard(api.adminStats(), setStats);
-    guard(api.adminAttendance(), setRows);
-    guard(api.adminLeaderboard(), setBoard);
-    guard(api.adminFriendGroups(), setGroups);
-    guard(api.adminActivity(), setActivity);
+    dashboardStats().then(setStats);
+    attendanceForDay().then(setRows);
+    leaderboard().then(setBoard);
+    knownFriendGroups().then(setGroups);
+    recentActivity(50).then(setActivity);
   };
-  useEffect(() => { load(); const iv = setInterval(load, 6000); return () => clearInterval(iv); }, []);
+  useEffect(() => { load(); const iv = setInterval(load, 5000); return () => clearInterval(iv); }, []);
 
   const maxHours = Math.max(1, ...board.map((b) => b.total_hours));
 
@@ -73,7 +75,20 @@ function AdminPanel({ onLogout }: { onLogout: () => void }) {
           <h1 className="font-display text-2xl md:text-3xl font-700">Admin console</h1>
           <p className="text-[var(--text-dim)] text-sm mt-1">Live workforce & wellbeing analytics.</p>
         </div>
-        <button className="btn btn-ghost" onClick={onLogout}>Sign out</button>
+        <div className="flex gap-2">
+          <button
+            className="btn btn-ghost"
+            onClick={async () => {
+              if (confirm("Reset all attendance & greetings for today and prior days? People stay registered.")) {
+                await store.clearAttendance();
+                load();
+              }
+            }}
+          >
+            Reset attendance
+          </button>
+          <button className="btn btn-ghost" onClick={onLogout}>Sign out</button>
+        </div>
       </div>
 
       <section className="grid grid-cols-2 lg:grid-cols-6 gap-4">
@@ -84,8 +99,6 @@ function AdminPanel({ onLogout }: { onLogout: () => void }) {
         <StatCard label="Full day" value={stats?.full_time_today ?? "—"} accent="#A3E635" />
         <StatCard label="Left early" value={stats?.early_leave_today ?? "—"} accent="#FB7185" />
       </section>
-
-      {err && <div className="text-sm text-[var(--coral)]">{err}</div>}
 
       <div className="flex gap-1 p-1 glass rounded-xl w-fit text-sm font-600">
         {TABS.map((t) => (
@@ -167,7 +180,7 @@ function FriendGroups({ groups }: { groups: any[] }) {
         <div key={i} className="p-4 rounded-xl bg-white/[0.02] border border-[var(--border)]">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs uppercase tracking-wider text-[var(--text-faint)]">Group of {g.size}</span>
-            <span className="chip" style={{ borderColor: "rgba(139,123,240,0.4)" }}>🤝 {g.days_together} days together</span>
+            <span className="chip" style={{ borderColor: "rgba(139,123,240,0.4)" }}>🤝 {g.daysTogether} days together</span>
           </div>
           <div className="flex flex-wrap gap-2">
             {g.members.map((m: string) => (
@@ -201,7 +214,7 @@ function Activity({ activity }: { activity: any[] }) {
   );
 }
 
-function fmt(iso?: string) {
+function fmt(iso?: string | null) {
   if (!iso) return "—";
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
