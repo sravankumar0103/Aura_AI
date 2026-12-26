@@ -1,6 +1,6 @@
 // High-level operations built on the DataStore: registration, the attendance
 // state machine, group/friend detection, greeting logs, and analytics.
-import { greetCheckIn, greetCheckOut, greetGroup, greetWelcomeBack } from "../lib/greetings";
+import { greetCheckIn, greetCheckOut, greetGroup, greetGroupCheckout, greetWelcomeBack } from "../lib/greetings";
 import { classifyStatus, dayStr, hoursBetween } from "../lib/rules";
 import { getSettings } from "../lib/settings";
 import { store, uid } from "./index";
@@ -123,7 +123,7 @@ export async function recordEvent(
 // ------------------------------------------------------------------ //
 // Greetings
 // ------------------------------------------------------------------ //
-export { greetCheckIn, greetCheckOut, greetGroup, greetWelcomeBack };
+export { greetCheckIn, greetCheckOut, greetGroup, greetGroupCheckout, greetWelcomeBack };
 
 export async function logGreeting(
   kind: GreetingLog["kind"],

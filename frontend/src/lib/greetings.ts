@@ -77,17 +77,104 @@ export function greetCheckOut(
   ]);
 }
 
+function firstName(n: string): string {
+  return n.split(" ")[0];
+}
+
+// Conversational group farewell at check-out — celebrates good days, cheers up
+// tired/low folks to come back fresh, and thanks anyone who did overtime.
+export function greetGroupCheckout(
+  people: { name: string; emotion: string; status?: string }[],
+  areFriends: boolean
+): string {
+  const all = people.map((p) => p.name);
+  const happy = people.filter((p) => sentiment(p.emotion) === "positive").map((p) => p.name);
+  const low = people.filter((p) => sentiment(p.emotion) === "negative").map((p) => p.name);
+  const overtimers = people.filter((p) => p.status === "overtime").map((p) => p.name);
+
+  const parts: string[] = [];
+  parts.push(
+    areFriends
+      ? pick([`Heading out together, ${joinNames(all)}?`, `That's a wrap for the crew — ${joinNames(all)}!`])
+      : pick([`Wrapping up, ${joinNames(all)}!`, `Calling it a day, ${joinNames(all)}!`])
+  );
+  if (overtimers.length) {
+    parts.push(pick([
+      `${joinNames(overtimers)}, you really put in the hours today — thank you, that dedication doesn't go unnoticed.`,
+      `${joinNames(overtimers)}, above and beyond today. Truly appreciated — now go rest, you've earned it.`,
+    ]));
+  }
+  if (happy.length) {
+    parts.push(pick([
+      `${joinNames(happy)}, you're leaving on a high — sounds like a great day! Carry that feeling home.`,
+      `Wow ${joinNames(happy)}, what a good day, right? Love to see you finish strong.`,
+    ]));
+  }
+  if (low.length) {
+    parts.push(pick([
+      `${joinNames(low)}, today may have been a tough one — rest up tonight and come back tomorrow with fresh energy. Tomorrow's yours.`,
+      `${joinNames(low)}, be kind to yourself this evening. Recharge, and let's come back tomorrow with full energy — I'm rooting for you.`,
+    ]));
+  }
+  parts.push(pick([`See you all tomorrow!`, `Get home safe, everyone.`, `Take care of each other tonight.`]));
+  return parts.join(" ");
+}
+
+// A warm, conversational group greeting. When someone is down, Aura encourages
+// them directly by name AND rallies the others to keep them smiling — like a
+// friend talking to the whole group, not a flat announcement.
 export function greetGroup(
   people: { name: string; emotion: string }[],
   areFriends: boolean
 ): string {
-  const names = people.map((p) => p.name);
+  const all = people.map((p) => p.name);
+  const happy = people.filter((p) => sentiment(p.emotion) === "positive").map((p) => p.name);
   const sad = people.filter((p) => sentiment(p.emotion) === "negative").map((p) => p.name);
-  const who = joinNames(names);
-  const opener = areFriends ? "The squad's here" : "Welcome in";
+  const upbeat = people.filter((p) => sentiment(p.emotion) !== "negative").map((p) => p.name);
+
+  const parts: string[] = [];
+
+  // 1) Greet the whole group.
+  parts.push(
+    areFriends
+      ? pick([`The whole crew's here — ${joinNames(all)}!`, `Look who walked in together — ${joinNames(all)}!`])
+      : pick([`Welcome in, ${joinNames(all)}!`, `Great to see you all, ${joinNames(all)}!`])
+  );
+
   if (sad.length) {
-    const others = joinNames(names.filter((n) => !sad.includes(n)));
-    return `${opener}, ${who}! ${joinNames(sad)}, looks like a tough day — ${others}, let's make sure they smile today. You've all got each other.`;
+    // 2) Speak directly to the person who's down, by name.
+    parts.push(
+      pick([
+        `${joinNames(sad)}, today feels a little heavy, doesn't it? Take a breath — I'm right here, and it will get better.`,
+        `${joinNames(sad)}, I can tell it's a tough one. Be gentle with yourself today — you don't have to carry it alone.`,
+        `${joinNames(sad)}, whatever's weighing on you won't last forever. One step at a time, okay? You've got this.`,
+      ])
+    );
+    // 3) Rally the upbeat ones to lift them up, by name.
+    const supporters = joinNames(upbeat);
+    if (supporters) {
+      const who = joinNames(sad.map(firstName));
+      parts.push(
+        pick([
+          `${supporters} — that's your mission today: keep ${who} smiling. A little laughter goes a long way.`,
+          `${supporters}, wrap ${who} in some good energy today. You're the best medicine there is.`,
+          `And ${supporters}, stick close to ${who} today — make sure they leave with a smile.`,
+        ])
+      );
+    }
+    parts.push(pick([`You've all got each other — that's what makes a good day.`, `Look out for one another out there.`]));
+  } else if (happy.length) {
+    // Everyone's upbeat — celebrate the shared energy.
+    parts.push(
+      pick([
+        `${joinNames(happy)}, that energy is contagious — carry it through the whole day!`,
+        `Love the vibe you're all bringing — keep it going, team!`,
+        `You're all glowing today — go make it a great one together!`,
+      ])
+    );
+  } else {
+    parts.push(pick([`Hope you all have a smooth, good day together.`, `Wishing you a calm, productive day — all of you.`]));
   }
-  return `${opener}, ${who}! Great to see you all together — have an amazing day, team!`;
+
+  return parts.join(" ");
 }

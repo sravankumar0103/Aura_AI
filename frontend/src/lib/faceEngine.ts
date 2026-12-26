@@ -101,8 +101,19 @@ class FaceEngine {
     return faces;
   }
 
-  /** Cosine similarity between two embeddings (0..1 for face descriptors). */
+  /** Similarity between two face descriptors (0..1). Uses Human's tuned
+   *  metric (built for these descriptors — cleanly separates people); falls
+   *  back to cosine only if unavailable. */
   similarity(a: number[], b: number[]): number {
+    const match = (this.human as any)?.match;
+    if (match && typeof match.similarity === "function") {
+      try {
+        const s = match.similarity(a, b);
+        if (typeof s === "number" && !Number.isNaN(s)) return s;
+      } catch {
+        /* fall through to cosine */
+      }
+    }
     const n = Math.min(a.length, b.length);
     let dot = 0, na = 0, nb = 0;
     for (let i = 0; i < n; i++) {

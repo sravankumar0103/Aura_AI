@@ -9,6 +9,7 @@ import {
   greetCheckIn,
   greetCheckOut,
   greetGroup,
+  greetGroupCheckout,
   isFriendGroup,
   logGreeting,
   recordEvent,
@@ -28,6 +29,7 @@ type Greeting = { text: string; name: string; emotion: string; kind: string };
 
 const PROCESS_INTERVAL = 2000; // ms between attendance/greeting checks per person
 const MIN_DETECT_GAP = 250; // ms floor between detections
+const GROUP_WINDOW = 1500; // ms to wait and batch people arriving/leaving together
 
 export default function Kiosk() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -38,6 +40,11 @@ export default function Kiosk() {
   const lastGreet = useRef<Map<string, number>>(new Map());
   const modeRef = useRef<"in" | "out">("in");
   const spokenRef = useRef<string>("");
+  // Buffers so people arriving/leaving within a short window are greeted as a group.
+  const pendingIn = useRef<Map<string, { user: User; emotion: string }>>(new Map());
+  const pendingOut = useRef<Map<string, { user: User; emotion: string; workedHours: number; status: string }>>(new Map());
+  const flushInTimer = useRef<number | null>(null);
+  const flushOutTimer = useRef<number | null>(null);
 
   const [mode, setMode] = useState<"in" | "out">("in");
   const [phase, setPhase] = useState<"idle" | "loading" | "running">("idle");
@@ -94,7 +101,6 @@ export default function Kiosk() {
       const settings = getSettings();
       const now = Date.now();
       const rendered: RenderFace[] = [];
-      const checkins: { user: User; emotion: string }[] = [];
 
       for (const f of detected) {
         const spoof = settings.requireLiveness && !f.live;
@@ -117,12 +123,14 @@ export default function Kiosk() {
         lastProcessed.current.set(user.id, now);
 
         const ev = await recordEvent(user.id, f.emotion, modeRef.current);
+        // check_in / check_out each fire only ONCE per day (the state machine
+        // guarantees it), so they don't need a cooldown — buffer them for grouping.
         if (ev.type === "check_in") {
-          checkins.push({ user, emotion: f.emotion });
-        } else if (ev.type === "check_out" && canGreet(user.id, now)) {
-          const text = greetCheckOut(user.name, ev.workedHours, ev.status);
-          announce({ text, name: user.name, emotion: f.emotion, kind: "check_out" });
-          await logGreeting("check_out", text, user.id, f.emotion);
+          pendingIn.current.set(user.id, { user, emotion: f.emotion });
+          scheduleFlushIn();
+        } else if (ev.type === "check_out") {
+          pendingOut.current.set(user.id, { user, emotion: f.emotion, workedHours: ev.workedHours, status: ev.status });
+          scheduleFlushOut();
         } else if (ev.type === "not_checked_in" && canGreet(user.id, now)) {
           announce({
             text: `Hi ${user.name}, I don't see a check-in from you today. Did you forget this morning?`,
@@ -131,7 +139,6 @@ export default function Kiosk() {
         }
       }
 
-      await handleCheckins(checkins, now);
       setFaces(rendered);
     } catch {
       /* transient frame error — keep going */
@@ -150,21 +157,51 @@ export default function Kiosk() {
     return false;
   };
 
-  const handleCheckins = async (checkins: { user: User; emotion: string }[], now: number) => {
-    const fresh = checkins.filter((c) => canGreet(c.user.id, now));
-    if (!fresh.length) return;
-    if (fresh.length >= 2) {
-      const ids = fresh.map((c) => c.user.id);
+  const scheduleFlushIn = () => {
+    if (flushInTimer.current) clearTimeout(flushInTimer.current);
+    flushInTimer.current = window.setTimeout(flushIn, GROUP_WINDOW);
+  };
+  const scheduleFlushOut = () => {
+    if (flushOutTimer.current) clearTimeout(flushOutTimer.current);
+    flushOutTimer.current = window.setTimeout(flushOut, GROUP_WINDOW);
+  };
+
+  const flushIn = async () => {
+    const people = [...pendingIn.current.values()];
+    pendingIn.current.clear();
+    if (!people.length) return;
+    if (people.length >= 2) {
+      const ids = people.map((p) => p.user.id);
       await recordSighting(ids);
       const friends = await isFriendGroup(ids);
-      const text = greetGroup(fresh.map((c) => ({ name: c.user.name, emotion: c.emotion })), friends);
-      announce({ text, name: fresh.map((c) => c.user.name).join(", "), emotion: fresh[0].emotion, kind: "group" });
+      const text = greetGroup(people.map((p) => ({ name: p.user.name, emotion: p.emotion })), friends);
+      announce({ text, name: people.map((p) => p.user.name).join(", "), emotion: people[0].emotion, kind: "group" });
       await logGreeting("group", text);
     } else {
-      const { user, emotion } = fresh[0];
+      const { user, emotion } = people[0];
       const text = greetCheckIn(user.name, emotion);
       announce({ text, name: user.name, emotion, kind: "check_in" });
       await logGreeting("check_in", text, user.id, emotion);
+    }
+  };
+
+  const flushOut = async () => {
+    const people = [...pendingOut.current.values()];
+    pendingOut.current.clear();
+    if (!people.length) return;
+    if (people.length >= 2) {
+      const friends = await isFriendGroup(people.map((p) => p.user.id));
+      const text = greetGroupCheckout(
+        people.map((p) => ({ name: p.user.name, emotion: p.emotion, status: p.status })),
+        friends
+      );
+      announce({ text, name: people.map((p) => p.user.name).join(", "), emotion: people[0].emotion, kind: "group" });
+      await logGreeting("group", text);
+    } else {
+      const { user, emotion, workedHours, status } = people[0];
+      const text = greetCheckOut(user.name, workedHours, status as any);
+      announce({ text, name: user.name, emotion, kind: "check_out" });
+      await logGreeting("check_out", text, user.id, emotion);
     }
   };
 
@@ -193,6 +230,8 @@ export default function Kiosk() {
 
   useEffect(() => () => {
     runningRef.current = false;
+    if (flushInTimer.current) clearTimeout(flushInTimer.current);
+    if (flushOutTimer.current) clearTimeout(flushOutTimer.current);
     const s = videoRef.current?.srcObject as MediaStream | undefined;
     s?.getTracks().forEach((t) => t.stop());
   }, []);
